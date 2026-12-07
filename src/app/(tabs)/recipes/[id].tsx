@@ -1243,7 +1243,7 @@ function SourceLink({ source }: { source: RecipeSource }) {
     return (
       <Pressable onPress={() => Linking.openURL(source.url as string)}>
         <Text color="accent" style={styles.link}>
-          → Original recipe ({source.name ?? SOURCE_NAME[source.type]})
+          → Original recipe ({source.name ?? SOURCE_NAME[source.type] ?? 'source'})
         </Text>
       </Pressable>
     );

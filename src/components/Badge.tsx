@@ -14,12 +14,15 @@ const SOURCE: Record<RecipeSource['type'], { label: string; fill: ColorToken; fg
 
 /** Source provenance pill (spec §6). Prefers source.name (e.g. "Bon Appétit",
  *  "King Arthur Baking") when set; falls back to the type label. */
-export function SourceBadge({ source }: { source: RecipeSource }) {
-  const s = SOURCE[source.type];
+export function SourceBadge({ source }: { source?: RecipeSource | null }) {
+  // Recipes synced from the cloud can carry a source type this build doesn't
+  // know (or no source at all). Fall back to the muted Web style rather than
+  // crash the whole screen — this was "undefined is not an object (x.fill)".
+  const s = (source && SOURCE[source.type]) || SOURCE.web;
   return (
     <View style={[styles.badge, { backgroundColor: colors[s.fill] }]}>
       <Text variant="sectionLabel" color={s.fg} style={styles.badgeText}>
-        {source.name ?? s.label}
+        {source?.name ?? s.label}
       </Text>
     </View>
   );
