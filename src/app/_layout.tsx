@@ -12,6 +12,7 @@ import 'react-native-reanimated';
 
 import { colors } from '@/design';
 import { CartFillBanner, Heading, Text } from '@/components';
+import { OpeningScreenGate } from '@/components/OpeningScreenGate';
 import { useRecipeStore } from '@/store/recipes';
 import { usePlanStore } from '@/store/plan';
 import { usePantryStore } from '@/store/pantry';
@@ -142,7 +143,7 @@ export default function RootLayout() {
       <SafeAreaProvider>
         <ThemeProvider value={navTheme}>
           <Stack screenOptions={{ contentStyle: { backgroundColor: colors.bg } }}>
-            {/* `/` is a bare redirect to /recipes (app/index.tsx). Header off so
+            {/* `/` is a bare redirect (app/index.tsx picks where). Header off so
                 the hop is invisible rather than flashing a stack bar. */}
             <Stack.Screen name="index" options={{ headerShown: false }} />
             <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
@@ -212,6 +213,7 @@ export default function RootLayout() {
           {/* Cart-fill status — mounted at the ROOT so the progress bar + result
               float over EVERY screen (tabs and modals), not just the tab bar. */}
           <CartFillBanner />
+          <OpeningScreenGate />
           <StatusBar style="dark" />
         </ThemeProvider>
       </SafeAreaProvider>
