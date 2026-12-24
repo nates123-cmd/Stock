@@ -207,7 +207,7 @@ export function ShoppingMode({
                 ) : null}
                 {stapleRows.length > 0 ? (
                   <Chip
-                    label={`Low/out staples · ${stapleRows.length}`}
+                    label={`Saved for Later · ${stapleRows.length}`}
                     on={includeStaples}
                     onPress={() => setIncludeStaples(!includeStaples)}
                   />
@@ -393,7 +393,7 @@ function Row({
   const sub = [
     // Only claim low/out when the pantry says so — a staple added by hand has
     // no status at all.
-    row.status === 'out' ? 'out at home' : row.status === 'low' ? 'running low' : row.staple ? 'staple' : null,
+    row.status === 'out' ? 'out at home' : row.status === 'low' ? 'running low' : row.staple ? 'saved for later' : null,
     row.recipes?.length ? `for ${row.recipes.join(' · ')}` : null,
   ]
     .filter(Boolean)
