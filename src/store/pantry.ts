@@ -11,8 +11,8 @@ import {
   computeExpiry,
   cycleEstimateDays,
   defaultFreshnessDays,
-  matchKey,
 } from '@/lib/pantry';
+import { pantryIndexFor, withoutPurchase } from '@/lib/purchases';
 import { newPantryRowFor, pantryRowFor } from '@/lib/ingredientPantry';
 
 /**
@@ -56,6 +56,8 @@ type PantryState = {
   hydrated: boolean;
   hydrate: () => Promise<void>;
   applyPaste: (rows: PasteInput[], at?: Date) => Promise<PasteResult>;
+  /** Undo the purchase applyPaste recorded for this name at exactly `at`. */
+  undoPurchase: (name: string, at: Date) => Promise<void>;
   toggleStaple: (id: string) => Promise<void>;
   setLocation: (id: string, location: PantryLocation) => Promise<void>;
   /** Set how many sealed spares sit downstairs (clamped at 0; 0 clears the field). */
@@ -140,11 +142,7 @@ export const usePantryStore = create<PantryState>((set, get) => ({
     let restocks = 0;
 
     for (const row of rows) {
-      const key = matchKey(row.canonicalName);
-      const idx = items.findIndex((p) => {
-        const pk = matchKey(p.canonicalName);
-        return pk === key || pk.startsWith(key) || key.startsWith(pk);
-      });
+      const idx = pantryIndexFor(row.canonicalName, items);
 
       if (idx >= 0) {
         // Restock: extend purchase history, refresh estimate + freshness.
@@ -198,6 +196,16 @@ export const usePantryStore = create<PantryState>((set, get) => ({
 
     set({ items });
     return { added, restocks, cycleChanges };
+  },
+
+  undoPurchase: async (name, at) => {
+    const item = get().items[pantryIndexFor(name, get().items)];
+    if (!item) return;
+    const next = withoutPurchase(item, at);
+    if (next === undefined) return;
+    if (next === null) return get().remove(item.id);
+    set((s) => ({ items: s.items.map((p) => (p.id === item.id ? next : p)) }));
+    await persist(next);
   },
 
   toggleStaple: async (id) => {
