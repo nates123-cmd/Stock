@@ -1489,8 +1489,8 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
   };
 
   /**
-   * Move a row between Active and Staples — the long-press menu's "Move to
-   * Staples" / "Move to Active".
+   * Move a row between Active and Staples — the long-press menu's "Save for
+   * Later" / "Move to Active". ("Staples" in code = "Saved for Later" on screen.)
    *
    * Which list a hand-added row lives on is recorded ON THE EXTRA
    * (MANUAL_ACTIVE / MANUAL_STAPLE), so this is an origin change, not a
@@ -1549,7 +1549,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
     if (dest === 'staples') pinStaple(row.baseName, true);
     setHint(
       dest === 'staples'
-        ? `Moved ${row.baseName} to Staples.`
+        ? `Saved ${row.baseName} for later.`
         : `Moved ${row.baseName} to Active.`,
     );
   };
@@ -2003,7 +2003,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
   const pushToAmazon = () => {
     const rows = selectedRows;
     if (rows.length === 0) {
-      setHint('Select some staples first.');
+      setHint('Select some items first.');
       return;
     }
     const urls = rows.map(
@@ -2298,7 +2298,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
               // count of 1 while 5 staples sit there reads as a bug. The
               // low/out ones are surfaced by sorting them to the top instead.
               { key: 'active', label: 'Active', count: activeRows.length },
-              { key: 'staples', label: 'Staples', count: stapleRows.length },
+              { key: 'staples', label: 'Saved for Later', count: stapleRows.length },
             ]}
             value={listView}
             onChange={(k) => switchView(k as 'active' | 'staples')}
@@ -2394,7 +2394,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
           style={styles.addRow}
           onPress={() => addInputRef.current?.focus()}
           accessibilityRole="button"
-          accessibilityLabel={listView === 'staples' ? 'Add a staple' : 'Add an item'}>
+          accessibilityLabel={listView === 'staples' ? 'Save an item for later' : 'Add an item'}>
           <View style={styles.addBullet} />
           <TextInput
             ref={addInputRef}
@@ -2403,7 +2403,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
             onSubmitEditing={submitAdd}
             blurOnSubmit={false}
             returnKeyType="done"
-            placeholder={listView === 'staples' ? 'Add a staple' : 'Add an item'}
+            placeholder={listView === 'staples' ? 'Save an item for later' : 'Add an item'}
             placeholderTextColor={colors.textFaint}
             style={styles.addInput}
           />
@@ -2595,7 +2595,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
               setSubRow(menu);
               setMenu(null);
             }}
-            moveLabel={listView === 'staples' ? 'Move to Active' : 'Move to Staples'}
+            moveLabel={listView === 'staples' ? 'Move to Active' : 'Save for Later'}
             onMove={() => {
               moveRowTo(menu, listView === 'staples' ? 'active' : 'staples');
               setMenu(null);
@@ -2850,7 +2850,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
                 accessibilityRole="button"
                 accessibilityLabel={
                   listView === 'staples'
-                    ? `Remove ${selectedRows.length} from Staples`
+                    ? `Remove ${selectedRows.length} from Saved for Later`
                     : `Delete ${selectedRows.length} items`
                 }>
                 <Text variant="sectionLabel" color="accent">
@@ -3295,7 +3295,7 @@ function RowDetailSheet({
   onSub: () => void;
   /** Send this row to the other list (Active <-> Staples). */
   onMove: () => void;
-  /** "Move to Staples" / "Move to Active", depending where you are. */
+  /** "Save for Later" / "Move to Active", depending where you are. */
   moveLabel: string;
   /** Only set on a merged row. */
   onSplit?: () => void;
@@ -3423,7 +3423,7 @@ function RowDetailSheet({
           <Text color="textFaint" style={styles.menuItemHint}>
             {isAlways
               ? 'Back on the active list as a regular buy item.'
-              : 'Keeps it off the active list — it lives in Staples, and shows up there to buy when it runs low.'}
+              : 'Keeps it off the active list — it shows up in Saved for Later to buy when it runs low.'}
           </Text>
         </Pressable>
         {onSplit ? (
