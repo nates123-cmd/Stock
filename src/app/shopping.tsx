@@ -33,7 +33,7 @@ import { useExtrasStore, type ExtraItem } from '@/store/extras';
 import { useSyncStatus } from '@/lib/sync';
 import { usePantryStore } from '@/store/pantry';
 import { useShopMetaStore } from '@/store/shopMeta';
-import { usePushedStore } from '@/store/pushed';
+import { usePushedStore, type PushDest } from '@/store/pushed';
 import { useShopModeStore } from '@/store/shopMode';
 import { ShoppingMode, type ShopModeRow } from '@/components/ShoppingMode';
 import { groupBySection, sectionFor, type ShopSection } from '@/lib/shopSections';
@@ -139,6 +139,15 @@ export function ErrorBoundary({ error, retry }: { error: Error; retry: () => voi
   );
 }
 
+/** The cart fill being watched, kept so closing Stock mid-fill doesn't lose it. */
+const CART_JOB_KEY = 'cart-job';
+/** Older than this, a fill that never finished is dropped and its rows return. */
+const CART_JOB_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+/** Fills already settled, so one job never records its purchases twice. */
+const settledJobs = new Set<string>();
+/** How long "Already bought it?" stays up after a removal. */
+const REMOVED_BAR_MS = 10_000;
+
 /**
  * `embedded` renders the list inside another screen (the Pantry tab's "Shop"
  * segment) rather than as a standalone modal: no top safe-area inset (the host
@@ -225,6 +234,8 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
   // (restock-merge — sets it 'fine', extends the cycle). Shopping leads; the
   // pantry is downstream of it.
   const applyPaste = usePantryStore((s) => s.applyPaste);
+  const undoPurchase = usePantryStore((s) => s.undoPurchase);
+  const pantryHydrated = usePantryStore((s) => s.hydrated);
   const toggleStaple = usePantryStore((s) => s.toggleStaple);
   const setPantryStatus = usePantryStore((s) => s.setStatus);
   const statusByKey = useMemo(() => {
@@ -299,6 +310,13 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
   const [copied, setCopied] = useState(false);
   const [revealText, setRevealText] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
+  /** Names just removed, while the "Bought it" bar is up. */
+  const [removed, setRemoved] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!removed) return;
+    const t = setTimeout(() => setRemoved(null), REMOVED_BAR_MS);
+    return () => clearTimeout(t);
+  }, [removed]);
   const [sending, setSending] = useState(false);
   // Inline edit mode (spec §10 manual add + edit). Tapping "Edit list" swaps
   // the buy list for an editable view: recipe-derived quantities become
@@ -351,6 +369,14 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
         if (s.status !== job.status) setJob({ ...job, status: s.status });
         return;
       }
+      // Settle a job once, even if two copies of this screen are polling it.
+      // The purchase it records must not be counted twice.
+      if (settledJobs.has(job.id)) {
+        setJob(null);
+        return;
+      }
+      settledJobs.add(job.id);
+      void webPersist.save(CART_JOB_KEY, null);
 
       if (s.status === 'error') {
         // Nothing reached the cart — keep every item on the list.
@@ -419,7 +445,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       const missRows = job.rows.filter((row) => !gotRows.includes(row));
 
       if (gotRows.length > 0) {
-        pushToPushed(pushRefs(gotRows), job.retailer);
+        recordPush(gotRows, job.retailer);
       }
 
       const unavailNames = (r.unavailable ?? [])
@@ -444,6 +470,34 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
     };
   }, [job?.id, job?.status]); // eslint-disable-line react-hooks/exhaustive-deps
   const filling = job?.status === 'queued' || job?.status === 'running';
+
+  /** Watch a cart fill, and remember it so closing Stock mid-fill can't lose it. */
+  const trackJob = (next: { id: string; rows: FlatRow[]; retailer: Retailer }) => {
+    setJob({ ...next, status: 'queued' });
+    void webPersist.save(CART_JOB_KEY, { ...next, startedAtMs: Date.now() });
+  };
+  // Pick a remembered fill back up. Without this, leaving during the minute or
+  // two it takes meant what landed in the cart never left the list and never
+  // reached the pantry. Waits for the stores it writes to, and gives up on old
+  // jobs so a stuck one can't keep rows hidden in Pending.
+  const storesReady = pushedHydrated && extrasHydrated && pantryHydrated;
+  useEffect(() => {
+    if (!storesReady) return;
+    let alive = true;
+    void webPersist
+      .load<{ id: string; rows: FlatRow[]; retailer: Retailer; startedAtMs: number } | null>(CART_JOB_KEY)
+      .then((saved) => {
+        if (!alive || !saved || settledJobs.has(saved.id)) return;
+        if (Date.now() - saved.startedAtMs > CART_JOB_MAX_AGE_MS) {
+          void webPersist.save(CART_JOB_KEY, null);
+          return;
+        }
+        setJob((cur) => cur ?? { id: saved.id, rows: saved.rows, retailer: saved.retailer, status: 'queued' });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [storesReady]);
   // Keys currently being filled — off Active, in the "Pending" folder, until the
   // job completes (then they settle into Pushed, or return if unavailable).
   const pendingKeys = useMemo(
@@ -1213,6 +1267,21 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
         ? r.members.map((m) => ({ name: r.baseName, extraId: m.extraId }))
         : [{ name: r.baseName, extraId: r.extraId }],
     );
+  /**
+   * Every push counts as bought (Nate's rule), Reminders and Amazon included:
+   * off the list, into the pantry. Restore is the undo.
+   */
+  const recordPush = (rows: FlatRow[], dest: PushDest) => {
+    if (rows.length === 0) return;
+    const at = new Date();
+    pushToPushed(pushRefs(rows), dest, at);
+    void applyPaste(rows.map((r) => ({ canonicalName: r.baseName })), at);
+  };
+  /** Restore = it wasn't bought after all, so take the push's purchase back too. */
+  const restorePushedItem = (e: (typeof pushedItems)[number]) => {
+    restorePushed(e.key);
+    void undoPurchase(e.name, e.pushedAt);
+  };
   const allSelected =
     currentRows.length > 0 &&
     currentRows.every((r) => selected.has(matchKey(r.baseName)));
@@ -1259,7 +1328,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       setHint(
         `Sent ${rows.length} to the "${REMINDERS_SHORTCUT}" Shortcut → Reminders "Shared Groceries."`,
       );
-      pushToPushed(pushRefs(rows), 'reminders');
+      recordPush(rows, 'reminders');
       clearSelection();
     } catch {
       setHint(`Install the "${REMINDERS_SHORTCUT}" Shortcut first — see SHORTCUTS.md.`);
@@ -1479,11 +1548,8 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
         originId: toStaples ? MANUAL_STAPLE : MANUAL_ACTIVE,
       },
     ]);
-    // Which list it lives on is the extra's own origin now, not a side effect of
-    // the staple pin. Adding on Staples still marks it always-have (that's what
-    // a staple IS in the pantry); adding on Active no longer needs to un-pin
-    // anything, because a pin can't hide a manual row any more.
-    if (toStaples) pinStaple(name, true);
+    // Which list it lives on is the extra's own origin, nothing else. Saving for
+    // later only parks it: it reaches the pantry when it's bought.
     setAddName('');
     setAddQty('');
   };
@@ -1498,8 +1564,9 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
    * merged row moves every member, or the visible line would move and its
    * members would pop straight back out.
    *
-   * Moving to Staples also pins it always-have — the same thing adding while on
-   * Staples does, because that is what a staple IS in the pantry. Moving to
+   * Saving for later only parks the row. It does NOT pin always-have or touch
+   * the pantry: you haven't bought it, and a pin would make recipes assume you
+   * had. "Always have" is its own button. Moving to
    * Active deliberately does NOT un-pin: a manual Active row is excluded from
    * Staples by its origin (manualActiveKeys), so it cannot show up twice, and
    * "I keep this AND need to buy it this week" is a real state worth keeping.
@@ -1512,22 +1579,20 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
         ? [row.extraId]
         : [];
 
-    // Landing on Active means clearing the same sticky state a fresh add
+    // Landing on either list means clearing the same sticky state a fresh add
     // clears. `checked` in have.ts is PERMANENT, so a name bought once before
     // would be swallowed the instant it arrived — the "I can't add pine nuts"
     // bug reached through a different door.
-    if (dest === 'active') {
-      unmarkHave(row.baseName);
-      unsuppress(row.baseName);
-      for (const key of pushedKeysCovering(row.baseName, pushedItems)) {
-        restorePushed(key);
-      }
-      setDismissed((prev) => {
-        const next = new Set(prev);
-        next.delete(`item:${row.baseName}`);
-        return next;
-      });
+    unmarkHave(row.baseName);
+    unsuppress(row.baseName);
+    for (const key of pushedKeysCovering(row.baseName, pushedItems)) {
+      restorePushed(key);
     }
+    setDismissed((prev) => {
+      const next = new Set(prev);
+      next.delete(`item:${row.baseName}`);
+      return next;
+    });
 
     if (ids.length > 0) {
       for (const id of ids) updateExtra(id, { originId: origin });
@@ -1546,7 +1611,6 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       ]);
     }
 
-    if (dest === 'staples') pinStaple(row.baseName, true);
     setHint(
       dest === 'staples'
         ? `Saved ${row.baseName} for later.`
@@ -1588,9 +1652,22 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
     else if (row.kind === 'restock') dismissItem(row.baseName);
     else deleteItem(row.baseName);
   };
+  /** Remove rows, then offer "Bought it". A removal alone can't say whether you
+   *  got the thing or don't want it, so ignoring the offer means not bought. */
+  const removeRows = (rows: FlatRow[]) => {
+    for (const row of rows) deleteRow(row);
+    setHint(null);
+    setRemoved(rows.map((r) => r.baseName));
+  };
   const deleteSelected = () => {
-    for (const row of selectedRows) deleteRow(row);
+    removeRows(selectedRows);
     clearSelection();
+  };
+  const removedWereBought = () => {
+    if (!removed) return;
+    void applyPaste(removed.map((canonicalName) => ({ canonicalName })));
+    setHint(removed.length === 1 ? `Added ${removed[0]} to your pantry.` : `Added ${removed.length} items to your pantry.`);
+    setRemoved(null);
   };
 
   /** Switch Active/Staples — clear the selection so it can't leak across views. */
@@ -1682,7 +1759,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       // No job to watch on this path, so settle up immediately.
       setHint('Not signed in — copying the list and opening Instacart to paste.');
       await copyAndOpen();
-      pushToPushed(pushRefs(rows), 'wegmans');
+      recordPush(rows, 'wegmans');
       clearSelection();
       return;
     }
@@ -1707,7 +1784,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       // Rows only leave the list once the agent confirms it added them (see the
       // poll effect); whatever it can't get STAYS, so it doesn't get silently
       // dropped and never bought.
-      setJob({ id, status: 'queued', rows, retailer: 'wegmans' });
+      trackJob({ id, rows, retailer: 'wegmans' });
       // Background status banner (visible from any tab).
       startCartFill({ jobId: id, retailer: 'wegmans', total: rows.length, startedAtMs: Date.now() });
       setHint('Filling your Wegmans cart… this takes a minute.');
@@ -1801,7 +1878,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
         (ships ? `. ${ships} ship${ships === 1 ? 's' : ''} separately` : '') +
         (left.length ? `. Still on the list: ${left.join(', ')}` : '.'),
     );
-    pushToPushed(pushRefs(moved), 'walmart');
+    recordPush(moved, 'walmart');
     setWalmartRows([]);
     clearSelection();
   };
@@ -1853,7 +1930,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
         ? `Sent ${quote.matched.length} to your Walmart cart (about $${quote.estimatedSubtotal.toFixed(2)}). Still on the list: ${left.join(', ')}.`
         : `Sent ${quote.matched.length} to your Walmart cart — about $${quote.estimatedSubtotal.toFixed(2)}. Pick your delivery slot there.`,
     );
-    pushToPushed(pushRefs(movedRows), 'walmart');
+    recordPush(movedRows, 'walmart');
     clearSelection();
   };
 
@@ -2010,16 +2087,18 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       (r) => `https://www.amazon.com/s?k=${encodeURIComponent(r.name)}`,
     );
     const n = urls.length;
+    // A tab the browser blocked never opened, so its item stays on the list.
+    let opened = rows;
     if (Platform.OS === 'web') {
       // Same trap as the Walmart push: with the 'noopener' feature string
       // window.open ALWAYS returns null, so every successful tab counted as
       // blocked and the message read "opened 0 of 5". Sever opener manually.
-      let blocked = 0;
-      for (const u of urls) {
-        const w = window.open(u, '_blank');
+      opened = rows.filter((_, i) => {
+        const w = window.open(urls[i], '_blank');
         if (w) w.opener = null;
-        else blocked++;
-      }
+        return !!w;
+      });
+      const blocked = n - opened.length;
       setHint(
         blocked
           ? `Opened ${n - blocked} of ${n} — allow pop-ups for this site to open the rest.`
@@ -2029,7 +2108,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       urls.forEach((u) => void Linking.openURL(u));
       setHint(`Opened ${n} Amazon search${n === 1 ? '' : 'es'}.`);
     }
-    pushToPushed(pushRefs(rows), 'amazon');
+    recordPush(opened, 'amazon');
     clearSelection();
   };
 
@@ -2064,7 +2143,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
         ),
         'costco',
       );
-      setJob({ id, status: 'queued', rows, retailer: 'costco' });
+      trackJob({ id, rows, retailer: 'costco' });
       startCartFill({ jobId: id, retailer: 'costco', total: rows.length, startedAtMs: Date.now() });
       setHint('Filling your Costco cart… this takes a minute.');
       clearSelection();
@@ -2156,7 +2235,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
         onToggleHave={() => openBuy(row.baseName)}
         onCheck={() => toggleSelect(row.baseName)}
         checked={isSelected(row.baseName)}
-        onDelete={() => deleteRow(row)}
+        onDelete={() => removeRows([row])}
         onLongPress={() => setMenu(row)}
         marked={false}
         always={false}
@@ -2506,7 +2585,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
                     </Text>
                     {/* Restore = back to Active. Clear = delete for good. */}
                     <Pressable
-                      onPress={() => restorePushed(e.key)}
+                      onPress={() => restorePushedItem(e)}
                       hitSlop={8}
                       style={styles.pushedAction}
                       accessibilityRole="button"
@@ -2628,7 +2707,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
                 : undefined
             }
             onDelete={() => {
-              deleteRow(menu);
+              removeRows([menu]);
               setMenu(null);
             }}
             onClose={() => setMenu(null)}
@@ -2794,7 +2873,21 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
 
       {/* Suggestion bar — non-blocking, one at a time, only when you're not
           mid-selection. Replaces the "Combine duplicates?" modal. */}
-      {suggestion && selectedRows.length === 0 ? (
+      {removed && selectedRows.length === 0 ? (
+        <BottomActionBar
+          meta={
+            <Text color="textMuted">
+              {removed.length === 1
+                ? `Removed ${removed[0]}. Already bought it?`
+                : `Removed ${removed.length} items. Already bought them?`}
+            </Text>
+          }>
+          <Button label="Don’t need" variant="secondary" flex onPress={() => setRemoved(null)} />
+          <Button label="Bought" glyph="done" flex onPress={removedWereBought} />
+        </BottomActionBar>
+      ) : null}
+
+      {suggestion && !removed && selectedRows.length === 0 ? (
         <BottomActionBar
           meta={
             <Text color="textMuted">
