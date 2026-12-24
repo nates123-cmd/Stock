@@ -33,7 +33,7 @@ import { useExtrasStore, type ExtraItem } from '@/store/extras';
 import { useSyncStatus } from '@/lib/sync';
 import { usePantryStore } from '@/store/pantry';
 import { useShopMetaStore } from '@/store/shopMeta';
-import { usePushedStore } from '@/store/pushed';
+import { usePushedStore, type PushDest } from '@/store/pushed';
 import { useShopModeStore } from '@/store/shopMode';
 import { ShoppingMode, type ShopModeRow } from '@/components/ShoppingMode';
 import { groupBySection, sectionFor, type ShopSection } from '@/lib/shopSections';
@@ -445,7 +445,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       const missRows = job.rows.filter((row) => !gotRows.includes(row));
 
       if (gotRows.length > 0) {
-        recordCart(gotRows, job.retailer);
+        recordPush(gotRows, job.retailer);
       }
 
       const unavailNames = (r.unavailable ?? [])
@@ -1268,17 +1268,16 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
         : [{ name: r.baseName, extraId: r.extraId }],
     );
   /**
-   * These rows are in a real cart, so count them as bought: off the list, into
-   * the pantry. Reminders and Amazon do NOT come through here. Reminders is a
-   * list for a shop you haven't done, and Amazon only opens searches.
+   * Every push counts as bought (Nate's rule), Reminders and Amazon included:
+   * off the list, into the pantry. Restore is the undo.
    */
-  const recordCart = (rows: FlatRow[], dest: 'wegmans' | 'costco' | 'walmart') => {
+  const recordPush = (rows: FlatRow[], dest: PushDest) => {
     if (rows.length === 0) return;
     const at = new Date();
     pushToPushed(pushRefs(rows), dest, at);
     void applyPaste(rows.map((r) => ({ canonicalName: r.baseName })), at);
   };
-  /** Restore = it wasn't bought after all, so take the cart's purchase back too. */
+  /** Restore = it wasn't bought after all, so take the push's purchase back too. */
   const restorePushedItem = (e: (typeof pushedItems)[number]) => {
     restorePushed(e.key);
     void undoPurchase(e.name, e.pushedAt);
@@ -1329,7 +1328,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       setHint(
         `Sent ${rows.length} to the "${REMINDERS_SHORTCUT}" Shortcut → Reminders "Shared Groceries."`,
       );
-      pushToPushed(pushRefs(rows), 'reminders');
+      recordPush(rows, 'reminders');
       clearSelection();
     } catch {
       setHint(`Install the "${REMINDERS_SHORTCUT}" Shortcut first — see SHORTCUTS.md.`);
@@ -1760,7 +1759,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       // No job to watch on this path, so settle up immediately.
       setHint('Not signed in — copying the list and opening Instacart to paste.');
       await copyAndOpen();
-      pushToPushed(pushRefs(rows), 'wegmans');
+      recordPush(rows, 'wegmans');
       clearSelection();
       return;
     }
@@ -1879,7 +1878,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
         (ships ? `. ${ships} ship${ships === 1 ? 's' : ''} separately` : '') +
         (left.length ? `. Still on the list: ${left.join(', ')}` : '.'),
     );
-    recordCart(moved, 'walmart');
+    recordPush(moved, 'walmart');
     setWalmartRows([]);
     clearSelection();
   };
@@ -1931,7 +1930,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
         ? `Sent ${quote.matched.length} to your Walmart cart (about $${quote.estimatedSubtotal.toFixed(2)}). Still on the list: ${left.join(', ')}.`
         : `Sent ${quote.matched.length} to your Walmart cart — about $${quote.estimatedSubtotal.toFixed(2)}. Pick your delivery slot there.`,
     );
-    recordCart(movedRows, 'walmart');
+    recordPush(movedRows, 'walmart');
     clearSelection();
   };
 
@@ -2088,16 +2087,18 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       (r) => `https://www.amazon.com/s?k=${encodeURIComponent(r.name)}`,
     );
     const n = urls.length;
+    // A tab the browser blocked never opened, so its item stays on the list.
+    let opened = rows;
     if (Platform.OS === 'web') {
       // Same trap as the Walmart push: with the 'noopener' feature string
       // window.open ALWAYS returns null, so every successful tab counted as
       // blocked and the message read "opened 0 of 5". Sever opener manually.
-      let blocked = 0;
-      for (const u of urls) {
-        const w = window.open(u, '_blank');
+      opened = rows.filter((_, i) => {
+        const w = window.open(urls[i], '_blank');
         if (w) w.opener = null;
-        else blocked++;
-      }
+        return !!w;
+      });
+      const blocked = n - opened.length;
       setHint(
         blocked
           ? `Opened ${n - blocked} of ${n} — allow pop-ups for this site to open the rest.`
@@ -2107,7 +2108,7 @@ export default function ShoppingList({ embedded = false }: { embedded?: boolean 
       urls.forEach((u) => void Linking.openURL(u));
       setHint(`Opened ${n} Amazon search${n === 1 ? '' : 'es'}.`);
     }
-    pushToPushed(pushRefs(rows), 'amazon');
+    recordPush(opened, 'amazon');
     clearSelection();
   };
 
