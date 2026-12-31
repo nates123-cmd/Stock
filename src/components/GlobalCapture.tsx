@@ -18,15 +18,15 @@ const ACTION_BAR_CLEARANCE = 96;
  * Global quick-capture control — mounted once in (tabs)/_layout OUTSIDE <Tabs>,
  * so a single floating FAB floats over every tab. Tapping opens the shared
  * CaptureSheet (defaults to Shopping). It's a bespoke floating button rather
- * than the library <Fab> because it must sit ABOVE the tab bar (56 + inset),
+ * than the library <Fab> because it must sit ABOVE the tab bar (62 + inset),
  * whereas <Fab> is pinned to bottom:24.
  */
 export function GlobalCapture() {
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  // Match the tab bar geometry in _layout: height = 56 + max(inset, 40).
-  const barHeight = 56 + Math.max(insets.bottom, 40);
+  // Match the tab bar geometry in _layout: height = 62 + max(inset, 40).
+  const barHeight = 62 + Math.max(insets.bottom, 40);
   const onPlanTab = pathname === '/';
   const bottom = barHeight + 16 + (onPlanTab ? ACTION_BAR_CLEARANCE : 0);
 
