@@ -38,7 +38,7 @@ export function CartFillBanner({ bottomOffset }: { bottomOffset?: number }) {
   const insets = useSafeAreaInsets();
   // Mounted at the ROOT so it floats over every screen (tabs AND modals). Default
   // sits above where the tab bar would be; callers can override.
-  const offset = bottomOffset ?? Math.max(insets.bottom, 40) + 52;
+  const offset = bottomOffset ?? Math.max(insets.bottom, 40) + 58;
   const jobId = useCartFillStore((s) => s.jobId);
   const status = useCartFillStore((s) => s.status);
   const retailer = useCartFillStore((s) => s.retailer);

@@ -46,7 +46,10 @@ export default function TabLayout() {
           tabBarStyle: {
             backgroundColor: colors.bg,
             borderTopColor: colors.line,
-            height: 56 + bottomInset,
+            // 62 = 1 border + 6 paddingTop + 10 tab item padding + 28 icon box
+            // + 16 label line, +1 spare. At 56 the label box shrank to 11px
+            // and sliced the bottom off "Recipes" / "Plan" / "Cook".
+            height: 62 + bottomInset,
             paddingTop: 6,
             paddingBottom: bottomInset,
           },
@@ -55,6 +58,7 @@ export default function TabLayout() {
             // Same treatment as the top segmented tabs: Figtree semibold,
             // sentence case, no tracking.
             fontSize: 12,
+            lineHeight: 16,
             fontWeight: '600',
             letterSpacing: 0,
           },
